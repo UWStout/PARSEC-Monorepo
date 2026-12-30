@@ -10,3 +10,6 @@
 [submodule "nodejs-canon-control-server"]
 	path = nodejs-canon-control-server
 	url = https://github.com/UWStout/nodejs-canon-control-server.git
+[submodule "Metashape-Scripts"]
+	path = Metashape-Scripts
+	url = https://github.com/UWStout/PARSECScripts.git
