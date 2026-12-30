@@ -1,0 +1,4 @@
+certificate-generator/*.key
+certificate-generator/*.crt
+certificate-generator/*.cnf
+certificate-generator/*.srl
