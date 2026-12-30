@@ -1,0 +1,12 @@
+[submodule "esper-photo-control"]
+	path = esper-photo-control
+	url = https://github.com/UWStout/esper-photo-control.git
+[submodule "napi-canon-cameras"]
+	path = napi-canon-cameras
+	url = https://github.com/Olliebrown/napi-canon-cameras.git
+[submodule "nodejs-canon-control-client"]
+	path = nodejs-canon-control-client
+	url = https://github.com/UWStout/nodejs-canon-control-client.git
+[submodule "nodejs-canon-control-server"]
+	path = nodejs-canon-control-server
+	url = https://github.com/UWStout/nodejs-canon-control-server.git
