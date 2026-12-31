@@ -321,8 +321,17 @@ function main () {
   })
 }
 
-// Run main() only when this file is executed directly (not when imported).
+// Run main() when this file is the entry point — either executed directly
+// (`node src/statusServer.js`) or managed by pm2. The direct-execution check
+// compares module URLs, but under pm2 on Windows that comparison can fail:
+// pm2 may spawn node with its own wrapper, so argv[1] is not this script and
+// main() would silently never run (process stays "online" via pm2's metrics
+// bridge, yet binds nothing — observed in the field). The explicit pm_id
+// check covers that case. When imported as a library (tests), neither
+// condition holds and main() stays dormant.
 const invokedHref = process.argv[1] ? pathToFileURL(process.argv[1]).href : ''
-if (import.meta.url === invokedHref) {
+const directExecution = import.meta.url === invokedHref
+const underPm2 = process.env.pm_id !== undefined
+if (directExecution || underPm2) {
   main()
 }
