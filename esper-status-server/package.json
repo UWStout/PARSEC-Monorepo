@@ -1,0 +1,37 @@
+{
+  "name": "esper-status-server",
+  "version": "0.1.0",
+  "description": "Standalone REST server that reports the status of ESPER camera trigger boxes and, when explicitly enabled at launch, can send half-release (focus) and full-release (capture) commands to them.",
+  "main": "src/statusServer.js",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/statusServer.js",
+    "start:mock": "node src/statusServer.js --mock --enable-control",
+    "start:control": "node src/statusServer.js --enable-control",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "test": "node --test test/"
+  },
+  "keywords": [
+    "ESPER",
+    "trigger box",
+    "camera",
+    "status",
+    "REST"
+  ],
+  "author": "Seth Berrier",
+  "license": "GPL-3.0-or-later",
+  "dependencies": {
+    "esper-photo-control": "git+https://github.com/UWStout/esper-photo-control.git#update-2027"
+  },
+  "devDependencies": {
+    "eslint": "^10.17.0",
+    "neostandard": "^0.14.2"
+  },
+  "allowScripts": {
+    "@serialport/bindings-cpp@13.0.0": true
+  }
+}
