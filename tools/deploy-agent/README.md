@@ -61,7 +61,8 @@ One-time setup on the satellite (admin PowerShell):
 
 ```powershell
 npm install -g pm2
-pm2 startup            # prints a command — run the printed command to finish
+# NOTE: do NOT run `pm2 startup` — that is the Linux mechanism. On Windows,
+# boot persistence uses a scheduled task; see docs/satellite-pm2-setup.md step 6.
 cd C:\PARSECTools\nodejs-canon-control-server
 npm install            # first time only
 npm run monit          # registers + starts PARSEC-Server per ecosystem.config.cjs
@@ -71,7 +72,7 @@ Then register the agent itself:
 
 ```powershell
 cd C:\PARSECTools\tools\deploy-agent
-pm2 start deploy-agent.mjs --name deploy-agent --time
+pm2 start deploy-agent.mjs --name deploy-agent
 pm2 save               # persists both apps so `pm2 resurrect` / boot works
 ```
 
@@ -89,5 +90,7 @@ Check with `pm2 list` and `pm2 logs deploy-agent`.
   server consumes it as a checked-in `.tgz` (`node_packages/`). Rebuilding and
   committing that tarball is a manual step for now.
 - `Metashape-Scripts` is not tracked (no `update-2027` branch yet).
-- The agent restarts only apps listed in `pm2.restartApps`; adding the future
-  esper-status-server there will include it automatically once registered.
+- The agent restarts only apps listed in `pm2.restartApps`, **in order** — a
+  failure on one app aborts the remaining restarts, so keep `PARSEC-Server`
+  first. Add `esper-status-server` to the list only after it is registered on
+  every satellite (see docs/satellite-pm2-setup.md steps 3 and 5).
