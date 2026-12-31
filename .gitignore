@@ -1,6 +1,9 @@
 # Scratch work by the agent
 .workspace
 
+# Deploy agent runtime artifacts (logs, state, lock)
+.deploy-agent/
+
 # Sensitive files in the certificate generation folder
 certificate-generator/*.key
 certificate-generator/*.crt

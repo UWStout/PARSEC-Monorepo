@@ -1,0 +1,25 @@
+{
+  "branch": "update-2027",
+  "pollIntervalSeconds": 45,
+  "repos": [
+    { "name": "monorepo", "path": "." },
+    { "name": "esper-photo-control", "path": "esper-photo-control" },
+    { "name": "nodejs-canon-control-server", "path": "nodejs-canon-control-server" },
+    { "name": "napi-canon-cameras", "path": "napi-canon-cameras" },
+    { "name": "nodejs-canon-control-client", "path": "nodejs-canon-control-client" }
+  ],
+  "npm": {
+    "dir": "nodejs-canon-control-server",
+    "esperPackage": "esper-photo-control"
+  },
+  "pm2": {
+    "restartApps": ["PARSEC-Server"]
+  },
+  "timeoutsSeconds": {
+    "lsRemote": 60,
+    "git": 300,
+    "npmInstall": 900,
+    "npmUpdate": 300,
+    "pm2": 30
+  }
+}
