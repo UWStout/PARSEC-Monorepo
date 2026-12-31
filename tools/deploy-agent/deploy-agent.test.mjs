@@ -1,0 +1,193 @@
+// Unit tests for the deploy agent's per-app decision logic (planDeploy and
+// its helpers). These are pure functions — no git, npm, pm2, or network is
+// touched. Importing deploy-agent.mjs must NOT start the poll loop (main() is
+// guarded), which this test also implicitly verifies by completing.
+
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { appCodeChanged, appPackageFilesChanged, planDeploy } from './deploy-agent.mjs'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+
+// Mirror of the two apps in deploy.config.json.
+const canonApp = {
+  name: 'canon-control-server',
+  dir: 'nodejs-canon-control-server',
+  pm2Apps: ['PARSEC-Server'],
+  esperPackage: 'esper-photo-control',
+  sourceRepo: 'nodejs-canon-control-server'
+}
+const statusApp = {
+  name: 'esper-status-server',
+  dir: 'esper-status-server',
+  pm2Apps: ['esper-status-server'],
+  esperPackage: 'esper-photo-control',
+  sourceRepo: 'monorepo',
+  sourcePath: 'esper-status-server'
+}
+
+const set = (...names) => new Set(names)
+
+test('library-only update refreshes both apps and restarts them', () => {
+  const updated = set('esper-photo-control')
+  const changes = { 'esper-photo-control': ['lib/boxes/TriggerBox13.js'] }
+
+  const canon = planDeploy(canonApp, updated, changes)
+  assert.equal(canon.affected, true)
+  assert.equal(canon.esperUpdated, true)
+  assert.equal(canon.codeChanged, false)
+  assert.equal(canon.action, 'refreshEsperDep')
+
+  const status = planDeploy(statusApp, updated, changes)
+  assert.equal(status.affected, true)
+  assert.equal(status.action, 'refreshEsperDep')
+})
+
+test('status-server code change (mono-repo) restarts only the status app', () => {
+  const updated = set('monorepo')
+  const changes = { monorepo: ['esper-status-server/src/statusServer.js', 'docs/handoff.md'] }
+
+  const status = planDeploy(statusApp, updated, changes)
+  assert.equal(status.affected, true)
+  assert.equal(status.codeChanged, true)
+  assert.equal(status.esperUpdated, false)
+  assert.equal(status.action, 'restartOnly') // code-only, no package files moved
+
+  const canon = planDeploy(canonApp, updated, changes)
+  assert.equal(canon.affected, false)
+})
+
+test('status-server package.json change triggers npm install', () => {
+  const updated = set('monorepo')
+  const changes = { monorepo: ['esper-status-server/package.json'] }
+  const status = planDeploy(statusApp, updated, changes)
+  assert.equal(status.affected, true)
+  assert.equal(status.action, 'npmInstall')
+})
+
+test('mono-repo change outside esper-status-server/ does not affect the status app', () => {
+  const updated = set('monorepo')
+  const changes = { monorepo: ['docs/handoff.md', 'README.md', 'tools/deploy-agent/deploy-agent.mjs'] }
+  const status = planDeploy(statusApp, updated, changes)
+  assert.equal(status.affected, false)
+  assert.equal(status.action, 'none')
+})
+
+test('canon-server repo code change restarts only the canon app', () => {
+  const updated = set('nodejs-canon-control-server')
+  const changes = { 'nodejs-canon-control-server': ['server/server.js'] }
+
+  const canon = planDeploy(canonApp, updated, changes)
+  assert.equal(canon.affected, true)
+  assert.equal(canon.action, 'restartOnly')
+
+  const status = planDeploy(statusApp, updated, changes)
+  assert.equal(status.affected, false)
+})
+
+test('canon-server package.json change triggers npm install', () => {
+  const updated = set('nodejs-canon-control-server')
+  const changes = { 'nodejs-canon-control-server': ['package.json', 'server/server.js'] }
+  const canon = planDeploy(canonApp, updated, changes)
+  assert.equal(canon.action, 'npmInstall')
+})
+
+test('library + status source together: refreshEsperDep wins, codeChanged still true', () => {
+  const updated = set('esper-photo-control', 'monorepo')
+  const changes = {
+    'esper-photo-control': ['lib/boxes/TriggerBox13.js'],
+    monorepo: ['esper-status-server/src/statusServer.js']
+  }
+  const status = planDeploy(statusApp, updated, changes)
+  assert.equal(status.affected, true)
+  assert.equal(status.esperUpdated, true)
+  assert.equal(status.codeChanged, true)
+  assert.equal(status.action, 'refreshEsperDep') // npm install inside also picks up source
+})
+
+test('nothing updated -> no app affected', () => {
+  const status = planDeploy(statusApp, set(), {})
+  assert.equal(status.affected, false)
+  assert.equal(status.action, 'none')
+})
+
+test('self-heal: locked dep SHA drifting from library HEAD forces refresh', () => {
+  // Nothing "moved" this cycle, but the app's lockfile still pins an old SHA.
+  const plan = planDeploy(statusApp, set(), {}, {
+    libHead: '1561ab9e4f82cb0f73ab274e8446396406cbea64',
+    locked: '60fd7d1a0fc17ead9982c1d9053d5b73d91e1a32'
+  })
+  assert.equal(plan.affected, true)
+  assert.equal(plan.libDrift, true)
+  assert.equal(plan.esperUpdated, false)
+  assert.equal(plan.action, 'refreshEsperDep')
+})
+
+test('self-heal: no drift when locked SHA equals library HEAD', () => {
+  const sha = '1561ab9e4f82cb0f73ab274e8446396406cbea64'
+  const plan = planDeploy(statusApp, set(), {}, { libHead: sha, locked: sha })
+  assert.equal(plan.affected, false)
+  assert.equal(plan.libDrift, false)
+  assert.equal(plan.action, 'none')
+})
+
+test('self-heal: SHA comparison is case-insensitive', () => {
+  const plan = planDeploy(statusApp, set(), {}, {
+    libHead: '1561AB9E4F82CB0F73AB274E8446396406CBEA64',
+    locked: '1561ab9e4f82cb0f73ab274e8446396406cbea64'
+  })
+  assert.equal(plan.libDrift, false)
+})
+
+test('self-heal: unknown libHead or locked SHA does not trigger drift', () => {
+  assert.equal(planDeploy(statusApp, set(), {}, { libHead: null, locked: '60fd7d1' }).libDrift, false)
+  assert.equal(planDeploy(statusApp, set(), {}, { libHead: '1561ab9', locked: null }).libDrift, false)
+})
+
+test('self-heal: converges — after a refresh the lock matches HEAD and drift clears', () => {
+  const head = '1561ab9e4f82cb0f73ab274e8446396406cbea64'
+  const before = planDeploy(statusApp, set(), {}, { libHead: head, locked: '60fd7d1a0fc17ead9982c1d9053d5b73d91e1a32' })
+  assert.equal(before.action, 'refreshEsperDep')
+  // Simulate the post-refresh state: lockfile now pins HEAD.
+  const after = planDeploy(statusApp, set(), {}, { libHead: head, locked: head })
+  assert.equal(after.affected, false)
+})
+
+test('node_modules missing with a code change triggers a full npm install', () => {
+  const updated = set('monorepo')
+  const changes = { monorepo: ['esper-status-server/src/statusServer.js'] }
+  const plan = planDeploy(statusApp, updated, changes, { nodeModulesMissing: true })
+  assert.equal(plan.affected, true)
+  assert.equal(plan.action, 'npmInstall')
+})
+
+test('appCodeChanged respects sourcePath prefix', () => {
+  assert.equal(appCodeChanged({ sourcePath: 'esper-status-server' }, ['esper-status-server/a.js', 'docs/b.md']), true)
+  assert.equal(appCodeChanged({ sourcePath: 'esper-status-server' }, ['docs/b.md']), false)
+  assert.equal(appCodeChanged({ sourcePath: 'esper-status-server' }, ['esper-statuserver/a.js']), false) // near-miss prefix
+  assert.equal(appCodeChanged({}, ['anything']), true) // no sourcePath -> whole repo
+})
+
+test('appPackageFilesChanged detects package files with and without prefix', () => {
+  assert.equal(appPackageFilesChanged({ sourcePath: 'esper-status-server' }, ['esper-status-server/package-lock.json']), true)
+  assert.equal(appPackageFilesChanged({ sourcePath: 'esper-status-server' }, ['esper-status-server/src/x.js']), false)
+  assert.equal(appPackageFilesChanged({}, ['package.json']), true)
+  assert.equal(appPackageFilesChanged({}, ['server/x.js']), false)
+})
+
+test('real deploy.config.json apps behave correctly for a library update', () => {
+  const config = JSON.parse(fs.readFileSync(path.join(__dirname, 'deploy.config.json'), 'utf8'))
+  assert.equal(config.apps.length, 2)
+  const updated = set('esper-photo-control')
+  const changes = { 'esper-photo-control': ['lib/boxes/TriggerBox13.js'] }
+  for (const app of config.apps) {
+    const plan = planDeploy(app, updated, changes)
+    assert.equal(plan.affected, true, `${app.name} should be affected by a library update`)
+    assert.equal(plan.action, 'refreshEsperDep', `${app.name} should refresh its esper dep`)
+    assert.ok(Array.isArray(app.pm2Apps) && app.pm2Apps.length > 0, `${app.name} needs pm2 apps`)
+  }
+})

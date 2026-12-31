@@ -125,16 +125,17 @@ cd C:\PARSECTools\tools\deploy-agent
 pm2 start deploy-agent.mjs --name deploy-agent
 ```
 
-It polls `origin/update-2027` every 45 s, pulls submodules, refreshes the
-server's npm dependencies when their lockfiles change, and restarts the apps
-listed in `pm2.restartApps` (currently just `PARSEC-Server`).
+It polls `origin/update-2027` every 45 s, pulls the tracked repos, refreshes
+npm dependencies when code lands, and restarts the pm2 apps for each affected
+service. Both `PARSEC-Server` and `esper-status-server` are configured as
+deployable apps (see `tools/deploy-agent/README.md`), so a change to either —
+or to the shared `esper-photo-control` library — is deployed and restarted
+automatically.
 
-> **Adding esper-status-server to auto-restarts later:** once it is registered
-> on *every* satellite, edit `deploy.config.json` →
-> `pm2.restartApps: ["PARSEC-Server", "esper-status-server"]` — keep
-> `PARSEC-Server` **first** (the agent restarts apps in order and a failure on
-> one app aborts the rest). Then commit, pull on each satellite, and
-> `pm2 restart deploy-agent` to pick up the new config.
+> **One-time step after the app-driven agent lands:** the running agent loads
+> its code and config once at startup, so after pulling this update run
+> `pm2 restart deploy-agent` on each satellite to activate it. Until then the
+> previous agent keeps deploying only `PARSEC-Server`.
 
 ## 6. Persist everything across reboots
 

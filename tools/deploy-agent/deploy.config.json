@@ -8,13 +8,23 @@
     { "name": "napi-canon-cameras", "path": "napi-canon-cameras" },
     { "name": "nodejs-canon-control-client", "path": "nodejs-canon-control-client" }
   ],
-  "npm": {
-    "dir": "nodejs-canon-control-server",
-    "esperPackage": "esper-photo-control"
-  },
-  "pm2": {
-    "restartApps": ["PARSEC-Server"]
-  },
+  "apps": [
+    {
+      "name": "canon-control-server",
+      "dir": "nodejs-canon-control-server",
+      "pm2Apps": ["PARSEC-Server"],
+      "esperPackage": "esper-photo-control",
+      "sourceRepo": "nodejs-canon-control-server"
+    },
+    {
+      "name": "esper-status-server",
+      "dir": "esper-status-server",
+      "pm2Apps": ["esper-status-server"],
+      "esperPackage": "esper-photo-control",
+      "sourceRepo": "monorepo",
+      "sourcePath": "esper-status-server"
+    }
+  ],
   "timeoutsSeconds": {
     "lsRemote": 60,
     "git": 300,

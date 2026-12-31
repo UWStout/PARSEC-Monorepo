@@ -15,12 +15,36 @@
  *    (hard reset) with a loud warning.
  *  - All runtime artifacts (logs, state, lock) live in <repoRoot>/.deploy-agent/
  *    which is gitignored.
+ *
+ * Deploy model (config.apps):
+ *  Each entry in `apps` describes one deployable service:
+ *    - name        : label used in logs
+ *    - dir         : working directory (relative to repo root) for npm work
+ *    - pm2Apps     : pm2 process names to restart when this app is redeployed
+ *    - esperPackage: git dependency on esper-photo-control to re-resolve when
+ *                    that library's repo moves (both lockfiles pin a SHA, so a
+ *                    plain `npm install` would NOT pick up a new library commit)
+ *    - sourceRepo  : name of a tracked repo whose changes indicate an app code
+ *                    change (e.g. "nodejs-canon-control-server", or "monorepo"
+ *                    for services that live inside the mono-repo itself)
+ *    - sourcePath  : optional path prefix within sourceRepo. When set, only
+ *                    changed files under `<sourcePath>/` count as a code change
+ *                    (used for esper-status-server, which is a directory in the
+ *                    mono-repo rather than its own submodule).
+ *
+ *  An app is "affected" when either its library (esperPackage) moved, or its
+ *  sourceRepo moved with changes under its sourcePath. Dependency work then:
+ *    - library moved      -> refreshEsperDep (drop lock entry + npm install),
+ *                            which also installs any other package.json changes;
+ *    - only app pkg files -> npm install;
+ *    - code-only change   -> no npm work, just restart.
+ *  Services are restarted only if that app's dependency work succeeded.
  */
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CONFIG_PATH = path.join(__dirname, 'deploy.config.json');
@@ -240,14 +264,61 @@ function repoDirFor (entry) {
   return path.isAbsolute(entry.path) ? entry.path : path.join(ROOT, entry.path);
 }
 
+/** True if any changed file belongs to the app's sourcePath (or all, if unset). */
+function appCodeChanged (app, files) {
+  if (!app.sourcePath) return true; // whole repo is the app
+  const prefix = `${app.sourcePath.replace(/\\/g, '/')}/`;
+  return files.some(f => f.replace(/\\/g, '/').startsWith(prefix));
+}
+
+/** True if the app's own package.json / package-lock.json moved. */
+function appPackageFilesChanged (app, files) {
+  return files.some(f => {
+    const norm = f.replace(/\\/g, '/');
+    const rel = app.sourcePath ? norm.slice(`${app.sourcePath}/`.length) : norm;
+    return rel === 'package.json' || rel === 'package-lock.json';
+  });
+}
+
+/**
+ * Pure decision for one app this cycle (exported for testing).
+ * `opts` carries per-app facts that runCycle gathers with I/O:
+ *   - libHead: current HEAD of the app's esperPackage repo (null if unknown)
+ *   - locked:  SHA the app's package-lock.json pins for esperPackage (null if unknown)
+ *   - nodeModulesMissing: true if the app dir has no node_modules
+ * Returns { affected, esperUpdated, codeChanged, libDrift, action } where
+ * action is one of 'refreshEsperDep' | 'npmInstall' | 'restartOnly' | 'none'.
+ */
+function planDeploy (app, updatedNames, repoChanges, opts = {}) {
+  const { libHead = null, locked = null, nodeModulesMissing = false } = opts;
+  const esperUpdated = !!(app.esperPackage && updatedNames.has(app.esperPackage));
+  const srcUpdated = !!(app.sourceRepo && updatedNames.has(app.sourceRepo));
+  const srcFiles = (app.sourceRepo && repoChanges[app.sourceRepo]) || [];
+  const codeChanged = srcUpdated && appCodeChanged(app, srcFiles);
+  // Self-heal: the locked git-dep SHA drifted from the library's current HEAD
+  // (e.g. a previous agent version already pulled the repo, or a manual
+  // `git pull` landed without an npm re-resolve). Forces a re-resolve so the
+  // app converges to the library HEAD even when nothing "moved" this cycle.
+  const libDrift = !!(app.esperPackage && libHead && locked &&
+    String(locked).toLowerCase() !== String(libHead).toLowerCase());
+  const affected = esperUpdated || codeChanged || libDrift;
+  let action = 'none';
+  if (affected) {
+    if (esperUpdated || libDrift) action = 'refreshEsperDep';
+    else if (nodeModulesMissing || appPackageFilesChanged(app, srcFiles)) action = 'npmInstall';
+    else action = 'restartOnly';
+  }
+  return { affected, esperUpdated, codeChanged, libDrift, action };
+}
+
 function runCycle () {
   const state = readState();
   state.repos = state.repos || {};
-  let anyUpdated = false;
   let networkOk = true;
-  const updatedNames = new Set();
+  const updatedNames = new Set();   // repos that actually moved this cycle
+  const repoChanges = {};           // repo name -> changed file list
 
-  // 1. Update every tracked repo.
+  // 1. Update every tracked repo, remembering which moved and what changed.
   for (const entry of config.repos || []) {
     const dir = repoDirFor(entry);
     if (!fs.existsSync(path.join(dir, '.git'))) {
@@ -274,14 +345,9 @@ function runCycle () {
     try {
       const { from, to } = updateRepo(dir);
       if (to !== local) {
-        anyUpdated = true;
         updatedNames.add(entry.name);
         state.repos[entry.name] = { sha: to, deployedAt: new Date().toISOString() };
-        // Remember whether package files moved, for the npm decision below.
-        const files = changedFiles(dir, from, to);
-        if (files.some(f => f === 'package.json' || f === 'package-lock.json')) {
-          state[`npmInstallNeeded:${entry.name}`] = true;
-        }
+        repoChanges[entry.name] = changedFiles(dir, from, to);
         log(`'${entry.name}' updated to ${to.slice(0, 12)}`);
       }
     } catch (err) {
@@ -290,48 +356,79 @@ function runCycle () {
     }
   }
 
-  // 2. npm work in the server directory, if anything relevant changed.
-  const serverDir = path.join(ROOT, config.npm?.dir || '.');
-  const esperUpdated = updatedNames.has(config.npm?.esperPackage || 'esper-photo-control');
-  const serverUpdated = updatedNames.has(config.npm?.dir || '');
-  let npmOk = true;
-
-  if (anyUpdated && fs.existsSync(serverDir)) {
-    try {
-      if (!fs.existsSync(path.join(serverDir, 'node_modules'))) {
-        log('node_modules missing in server dir — full install');
-        npmInstall(serverDir);
-      } else if (esperUpdated) {
-        refreshEsperDep(serverDir, config.npm.esperPackage);
-      } else if (serverUpdated && state[`npmInstallNeeded:${config.npm?.dir}`]) {
-        npmInstall(serverDir);
-        delete state[`npmInstallNeeded:${config.npm?.dir}`];
-      }
-    } catch (err) {
-      log(`npm work failed: ${err.message}`, 'ERROR');
-      npmOk = false;
-    }
+  // 2. Deploy each affected app: reconcile dependencies, then restart its services.
+  const apps = config.apps || [];
+  if (apps.length === 0) {
+    log('no apps configured in deploy.config.json — repos pulled but nothing deployed', 'WARN');
   }
 
-  // 3. Restart services only if code landed and dependencies are healthy.
-  if (anyUpdated && npmOk) {
+  let anyDeployed = false;
+  const dirByName = {};
+  for (const e of config.repos || []) dirByName[e.name] = repoDirFor(e);
+  const libHeadCache = {};
+  const libHeadFor = (name) => {
+    if (!(name in libHeadCache)) {
+      libHeadCache[name] = dirByName[name] ? localSha(dirByName[name]) : null;
+    }
+    return libHeadCache[name];
+  };
+
+  for (const app of apps) {
+    const dir = path.isAbsolute(app.dir) ? app.dir : path.join(ROOT, app.dir);
+    if (!fs.existsSync(dir)) {
+      log(`app '${app.name}' directory missing at ${dir} — skipping`, 'WARN');
+      continue;
+    }
+    const plan = planDeploy(app, updatedNames, repoChanges, {
+      libHead: app.esperPackage ? libHeadFor(app.esperPackage) : null,
+      locked: app.esperPackage ? lockedSha(dir, app.esperPackage) : null,
+      nodeModulesMissing: !fs.existsSync(path.join(dir, 'node_modules'))
+    });
+    if (!plan.affected) continue; // this app is unaffected
+
+    const reasons = [];
+    if (plan.esperUpdated) reasons.push(`library ${app.esperPackage} updated`);
+    if (plan.libDrift) reasons.push('locked dep out of date vs library HEAD — re-resolving');
+    if (plan.codeChanged) reasons.push('source updated');
+    log(`deploying app '${app.name}': ${reasons.join(' + ')}`);
+
+    // Dependency reconciliation.
+    let depsOk = true;
     try {
-      pm2Restart(config.pm2?.restartApps || []);
+      if (plan.action === 'refreshEsperDep') {
+        // Re-resolve the git dep to branch HEAD; npm install also picks up any
+        // other package.json/lock changes that landed with the source update.
+        refreshEsperDep(dir, app.esperPackage);
+      } else if (plan.action === 'npmInstall') {
+        npmInstall(dir);
+      } else {
+        log('code-only change; no npm work needed');
+      }
+    } catch (err) {
+      log(`dependency refresh failed for '${app.name}': ${err.message}`, 'ERROR');
+      depsOk = false;
+    }
+
+    // Restart services only if dependency work succeeded.
+    if (!depsOk) {
+      log(`skipping restart of '${app.name}' because dependency refresh failed`, 'WARN');
+      continue;
+    }
+    try {
+      pm2Restart(app.pm2Apps || []);
       state.lastDeploy = new Date().toISOString();
       state.consecutiveFailures = 0;
+      anyDeployed = true;
     } catch (err) {
-      log(`pm2 restart failed: ${err.message} — is pm2 installed and the app registered? (npm run monit)`, 'ERROR');
-      npmOk = false;
+      log(`pm2 restart failed for '${app.name}': ${err.message} — is pm2 installed and the app registered? (npm run monit)`, 'ERROR');
     }
-  } else if (anyUpdated && !npmOk) {
-    log('skipping service restart because dependency refresh failed', 'WARN');
   }
 
   state.lastCycle = new Date().toISOString();
   state.networkOk = networkOk;
   writeState(state);
 
-  if (anyUpdated && npmOk) log('deploy cycle complete: services restarted');
+  if (anyDeployed) log('deploy cycle complete: services restarted');
   else if (!networkOk) log('deploy cycle finished with network/git errors; will retry next cycle', 'WARN');
 }
 
@@ -375,4 +472,9 @@ function main () {
   }
 }
 
-main();
+// Exported for unit testing the deploy decision logic without side effects.
+export { appCodeChanged, appPackageFilesChanged, planDeploy };
+
+// Only start the agent when run directly (not when imported by a test).
+const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (invokedDirectly) main();
