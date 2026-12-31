@@ -1,3 +1,7 @@
+# Scratch work by the agent
+.workspace
+
+# Sensitive files in the certificate generation folder
 certificate-generator/*.key
 certificate-generator/*.crt
 certificate-generator/*.cnf
