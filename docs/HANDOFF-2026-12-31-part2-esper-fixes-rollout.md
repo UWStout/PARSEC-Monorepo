@@ -115,7 +115,9 @@ All four satellites: `/status`, `/boxes`, `/boxes/:port/info` working; every box
    needs a force-push that would cascade into the satellites (SHAs change under them). Flagged for
    Seth to decide (amend later, or accept). *The handoff commit itself uses the correct prefix.*
 
-4. **Version bump** — everything stays `0.1.0` until Seth says otherwise.
+4. **Version bump** — ~~everything stays `0.1.0` until Seth says otherwise~~ **SUPERSEDED 2027-01-01:**
+   the freeze is lifted. See `docs/VERSIONING-POLICY.md` for the lightweight semver rule. Seth still
+   gives final sign-off on every bump. Next proposed: `esper-photo-control` `0.1.0 → 0.2.0`.
 
 5. Plan Stage 3/4 leftovers: decide whether `esper-status-server` becomes a sub-module or stays a
    tracked directory; consider merging `update-2027` toward main when satisfied.
@@ -173,7 +175,8 @@ on Node v26.15.1); POSIX path unchanged. 4 unit tests; 28/28 total pass.
 1. Commit subject prefix: `pi coding agent (in conjunction with Seth Berrier): <summary>`.
 2. Confirm before each push (blanket approval covers the **deployment workstream** only; re-ask otherwise).
 3. Scratch/temp work → `C:/PARSECTools/.workspace/`, cleaned up immediately after use.
-4. Versions stay `0.1.0` until user bumps.
+4. Versions follow `docs/VERSIONING-POLICY.md` (lightweight semver). Agent proposes a bump +
+   reasoning; Seth gives final sign-off before any `package.json` edit or CHANGELOG entry.
 5. Pi client message-repeat bug: if messages appear duplicated, treat the **first** occurrence as authoritative.
 
 ---
