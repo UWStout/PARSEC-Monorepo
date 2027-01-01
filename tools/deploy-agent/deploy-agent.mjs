@@ -319,18 +319,31 @@ function pm2Restart (apps) {
 /**
  * Stamp build-info for one buildInfo-enabled app (esper-status-server).
  * Shared by the deploy-event path and the startup bootstrap so both produce
- * an identical stamp. Reads the library version from the freshly installed
- * copy in the app's node_modules, so it tracks the re-resolved git dep rather
- * than a hardcoded string. Returns true if a stamp was written.
+ * an identical stamp.
+ *
+ * SHA sources matter here:
+ *  - monorepoSha: from the monorepo checkout (a real git repo).
+ *  - librarySha:  from the esper-photo-control SUBMODULE checkout, NOT the
+ *                 npm-installed copy under node_modules. The installed copy has
+ *                 no .git of its own, so `git rev-parse HEAD` run there walks up
+ *                 the directory tree and returns the MONOREPO's SHA (verified on
+ *                 the dev workstation, 2027-01-01) — a subtle wrong-value bug.
+ *                 The submodule dir is a real git repo, so it yields the true
+ *                 library commit.
+ *  - libraryVersion: from the freshly installed node_modules copy, so it tracks
+ *                 the re-resolved git dep rather than a hardcoded string.
+ * Returns true if a stamp was written.
  */
 function stampBuildInfoForApp (app) {
   const dir = path.isAbsolute(app.dir) ? app.dir : path.join(ROOT, app.dir);
-  const libDir = app.esperPackage ? path.join(dir, 'node_modules', app.esperPackage) : null;
-  const monorepoDir = (config.repos || []).find((r) => r.name === 'monorepo');
+  const repos = config.repos || [];
+  const monorepoDir = repos.find((r) => r.name === 'monorepo');
+  const libRepoDir = app.esperPackage ? repos.find((r) => r.name === app.esperPackage) : null;
+  const libInstallDir = app.esperPackage ? path.join(dir, 'node_modules', app.esperPackage) : null;
   writeBuildInfo(buildBuildInfo({
     monorepoSha: monorepoDir ? localSha(repoDirFor(monorepoDir)) : null,
-    librarySha: app.esperPackage ? localSha(libDir) : null,
-    libraryVersion: libDir ? readPkgVersion(libDir) : null
+    librarySha: libRepoDir ? localSha(repoDirFor(libRepoDir)) : null,
+    libraryVersion: libInstallDir ? readPkgVersion(libInstallDir) : null
   }));
   return true;
 }
