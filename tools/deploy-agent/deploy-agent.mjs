@@ -52,6 +52,7 @@ const ROOT = path.resolve(__dirname, '..', '..'); // tools/deploy-agent -> repo 
 const RUNTIME_DIR = path.join(ROOT, '.deploy-agent');
 const LOG_FILE = path.join(RUNTIME_DIR, 'deploy-agent.log');
 const STATE_FILE = path.join(RUNTIME_DIR, 'state.json');
+const BUILD_INFO_FILE = path.join(RUNTIME_DIR, 'build-info.json');
 const LOCK_FILE = path.join(RUNTIME_DIR, 'lock');
 const LOG_MAX_BYTES = 5 * 1024 * 1024;
 
@@ -135,6 +136,34 @@ function writeState (state) {
   } catch (err) { log(`could not write state file: ${err.message}`, 'WARN'); }
 }
 
+/**
+ * Stamp the build-info file consumed by esper-status-server's `/` endpoint.
+ *
+ * Option B (stamp-at-deploy): the deploy agent is the thing that KNOWS what it
+ * deployed, so it records the authoritative monorepo + library SHAs and a
+timestamp here. The server reads this file at startup — no runtime `git`
+ * dependency, no subprocess per request (deliberate: these satellites' pm2
+ * runtime environments have already bitten us once with PATH assumptions).
+ *
+ * Written AFTER each app's services are restarted, so the stamp reflects what
+ * is actually running. Pure + exported for unit testing; I/O lives in the
+ * caller.
+ */
+export function buildBuildInfo ({ monorepoSha = null, librarySha = null, libraryVersion = null } = {}) {
+  return {
+    monorepo: { sha: monorepoSha },
+    library: { name: 'esper-photo-control', sha: librarySha, version: libraryVersion },
+    deployedAt: new Date().toISOString()
+  };
+}
+
+function writeBuildInfo (info) {
+  try {
+    fs.mkdirSync(RUNTIME_DIR, { recursive: true });
+    fs.writeFileSync(BUILD_INFO_FILE, JSON.stringify(info, null, 2));
+  } catch (err) { log(`could not write build-info file: ${err.message}`, 'WARN'); }
+}
+
 // ------------------------------------------------------------------- lock
 
 function acquireLock () {
@@ -175,6 +204,13 @@ function localSha (repoDir) {
 
 function currentBranch (repoDir) {
   try { return git(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoDir }).trim(); } catch { return null; }
+}
+
+/** Read a package's version from its package.json, or null if unreadable. */
+function readPkgVersion (dir) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version ?? null;
+  } catch { return null; }
 }
 
 /**
@@ -441,6 +477,21 @@ function runCycle () {
       state.lastDeploy = new Date().toISOString();
       state.consecutiveFailures = 0;
       anyDeployed = true;
+
+      // Stamp build-info for apps that expose a `/` build-info endpoint
+      // (esper-status-server). Written after the restart so it reflects what is
+      // actually running. The library version is read from the freshly
+      // installed copy in the app's node_modules, so it tracks the re-resolved
+      // git dep rather than a hardcoded string.
+      if (app.buildInfo) {
+        const libDir = app.esperPackage ? path.join(dir, 'node_modules', app.esperPackage) : null;
+        writeBuildInfo(buildBuildInfo({
+          monorepoSha: dirByName.monorepo ? localSha(dirByName.monorepo) : null,
+          librarySha: app.esperPackage ? libHeadFor(app.esperPackage) : null,
+          libraryVersion: libDir ? readPkgVersion(libDir) : null
+        }));
+        log(`build-info stamped for '${app.name}'`);
+      }
     } catch (err) {
       log(`pm2 restart failed for '${app.name}': ${err.message} — is pm2 installed and the app registered? (npm run monit)`, 'ERROR');
     }

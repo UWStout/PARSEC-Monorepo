@@ -22,7 +22,8 @@
       "pm2Apps": ["esper-status-server"],
       "esperPackage": "esper-photo-control",
       "sourceRepo": "monorepo",
-      "sourcePath": "esper-status-server"
+      "sourcePath": "esper-status-server",
+      "buildInfo": true
     }
   ],
   "timeoutsSeconds": {

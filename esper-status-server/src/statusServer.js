@@ -15,13 +15,20 @@
 // operation is individually time-bounded by the BoxManager.
 
 import http from 'node:http'
-import { pathToFileURL } from 'node:url'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import BoxManager from './boxManager.js'
 import MockTriggerBox from './mockTriggerBox.js'
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+// Repo root: esper-status-server/src -> esper-status-server -> monorepo root.
+const REPO_ROOT = path.resolve(__dirname, '..', '..')
+// Build-info stamp written by the deploy agent (Option B, stamp-at-deploy).
+const BUILD_INFO_FILE = path.join(REPO_ROOT, '.deploy-agent', 'build-info.json')
+
 const SERVER_NAME = 'esper-status-server'
-const VERSION = '0.1.0'
 const DEFAULT_PORT = 8791
 const DEFAULT_HOST = '0.0.0.0'
 const DEFAULT_TIMEOUT_MS = 10000
@@ -48,6 +55,44 @@ function parseNumber (value, fallback) {
   if (value === null || value === undefined || value === '') return fallback
   const n = Number(value)
   return Number.isFinite(n) ? n : fallback
+}
+
+/**
+ * Read this server's version from its own package.json at runtime, so it is
+ * never hardcoded-stale again (the old `const VERSION = '0.1.0'` could not
+ * distinguish builds). Falls back to 'unknown' if unreadable.
+ */
+function readServerVersion () {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'))
+    return pkg.version ?? 'unknown'
+  } catch {
+    return 'unknown'
+  }
+}
+
+/**
+ * Build-info for the `/` endpoint (Option B). The deploy agent stamps
+ * `.deploy-agent/build-info.json` at deploy time with the authoritative monorepo
+ * + library SHAs and a timestamp; we read it here. No runtime `git` dependency.
+ *
+ * Graceful fallback: if the stamp is missing or unreadable (e.g. a manual run
+ * that bypassed the deploy agent), we still report the server version and mark
+ * build as unavailable rather than failing the request.
+ *
+ * @param {string} [buildInfoFile] Override path (for testing).
+ * @returns {{ version: string, build: object }}
+ */
+export function readBuildInfo ({ buildInfoFile = BUILD_INFO_FILE } = {}) {
+  const version = readServerVersion()
+  let build
+  try {
+    const raw = JSON.parse(fs.readFileSync(buildInfoFile, 'utf8'))
+    build = { ...raw, available: true }
+  } catch {
+    build = { available: false, reason: 'build-info.json not found (deploy agent has not stamped this checkout)' }
+  }
+  return { version, build }
 }
 
 function describeEndpoints (controlEnabled) {
@@ -179,9 +224,11 @@ async function route (req, res, ctx) {
   const method = req.method
 
   if (method === 'GET' && path === '/') {
+    const { version, build } = readBuildInfo()
     return sendJson(res, 200, {
       name: SERVER_NAME,
-      version: VERSION,
+      version,
+      build,
       controlEnabled: ctx.controlEnabled,
       endpoints: describeEndpoints(ctx.controlEnabled)
     })
@@ -273,7 +320,7 @@ export function parseArgs (argv) {
 }
 
 function printUsage () {
-  console.log(`${SERVER_NAME} v${VERSION}
+  console.log(`${SERVER_NAME} v${readServerVersion()}
 
 Usage: node src/statusServer.js [options]
 
@@ -316,7 +363,7 @@ function main () {
 
   const app = createApp({ controlEnabled: args.controlEnabled, boxManager })
   app.listen(args.port, args.host, () => {
-    console.log(`[${SERVER_NAME}] v${VERSION} listening on http://${args.host}:${args.port}`)
+    console.log(`[${SERVER_NAME}] v${readServerVersion()} listening on http://${args.host}:${args.port}`)
     console.log(`[${SERVER_NAME}] Control endpoints: ${args.controlEnabled ? 'ENABLED (--enable-control)' : 'DISABLED (restart with --enable-control to activate)'}`)
   })
 }

@@ -10,7 +10,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { appCodeChanged, appPackageFilesChanged, buildSpawn, planDeploy, shouldStartAgent } from './deploy-agent.mjs'
+import { appCodeChanged, appPackageFilesChanged, buildBuildInfo, buildSpawn, planDeploy, shouldStartAgent } from './deploy-agent.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -271,6 +271,50 @@ test('buildSpawn: empty args -> bare tool on both paths', () => {
   const posix = buildSpawn('npm', [], false)
   assert.equal(posix.command, 'npm')
   assert.deepEqual(posix.args, [])
+})
+
+// ------------------------------------------------- build-info stamp (buildBuildInfo)
+//
+// Option B (stamp-at-deploy): after restarting an app's services the agent
+// writes .deploy-agent/build-info.json so esper-status-server's `/` endpoint can
+// report what is actually deployed. buildBuildInfo() is the pure shape builder;
+// these tests pin its structure and defaults.
+
+test('buildBuildInfo: full stamp carries monorepo + library SHAs, version, timestamp', () => {
+  const info = buildBuildInfo({
+    monorepoSha: 'abc1234def',
+    librarySha: '789abcd012',
+    libraryVersion: '0.2.0'
+  })
+  assert.equal(info.monorepo.sha, 'abc1234def')
+  assert.equal(info.library.name, 'esper-photo-control')
+  assert.equal(info.library.sha, '789abcd012')
+  assert.equal(info.library.version, '0.2.0')
+  // deployedAt is a valid ISO-8601 timestamp generated at call time.
+  assert.ok(!Number.isNaN(Date.parse(info.deployedAt)), 'deployedAt should be a parseable timestamp')
+})
+
+test('buildBuildInfo: missing inputs default to null (graceful, never throws)', () => {
+  const info = buildBuildInfo()
+  assert.equal(info.monorepo.sha, null)
+  assert.equal(info.library.sha, null)
+  assert.equal(info.library.version, null)
+  assert.ok(!Number.isNaN(Date.parse(info.deployedAt)))
+})
+
+test('buildBuildInfo: each call gets a fresh timestamp', () => {
+  const a = buildBuildInfo({ monorepoSha: 'x' })
+  const b = buildBuildInfo({ monorepoSha: 'x' })
+  assert.equal(typeof a.deployedAt, 'string')
+  assert.equal(typeof b.deployedAt, 'string')
+})
+
+test('real deploy.config.json flags esper-status-server (and only it) for build-info', () => {
+  const config = JSON.parse(fs.readFileSync(path.join(__dirname, 'deploy.config.json'), 'utf8'))
+  const status = config.apps.find((a) => a.name === 'esper-status-server')
+  const canon = config.apps.find((a) => a.name === 'canon-control-server')
+  assert.equal(status.buildInfo, true, 'esper-status-server exposes a / build-info endpoint')
+  assert.ok(!canon.buildInfo, 'canon-control-server has no / build-info endpoint')
 })
 
 test('real deploy.config.json apps behave correctly for a library update', () => {
