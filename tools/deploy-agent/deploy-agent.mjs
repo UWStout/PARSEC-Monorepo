@@ -316,6 +316,25 @@ function pm2Restart (apps) {
   }
 }
 
+/**
+ * Stamp build-info for one buildInfo-enabled app (esper-status-server).
+ * Shared by the deploy-event path and the startup bootstrap so both produce
+ * an identical stamp. Reads the library version from the freshly installed
+ * copy in the app's node_modules, so it tracks the re-resolved git dep rather
+ * than a hardcoded string. Returns true if a stamp was written.
+ */
+function stampBuildInfoForApp (app) {
+  const dir = path.isAbsolute(app.dir) ? app.dir : path.join(ROOT, app.dir);
+  const libDir = app.esperPackage ? path.join(dir, 'node_modules', app.esperPackage) : null;
+  const monorepoDir = (config.repos || []).find((r) => r.name === 'monorepo');
+  writeBuildInfo(buildBuildInfo({
+    monorepoSha: monorepoDir ? localSha(repoDirFor(monorepoDir)) : null,
+    librarySha: app.esperPackage ? localSha(libDir) : null,
+    libraryVersion: libDir ? readPkgVersion(libDir) : null
+  }));
+  return true;
+}
+
 // ------------------------------------------------------------------- cycle
 
 function repoDirFor (entry) {
@@ -480,16 +499,9 @@ function runCycle () {
 
       // Stamp build-info for apps that expose a `/` build-info endpoint
       // (esper-status-server). Written after the restart so it reflects what is
-      // actually running. The library version is read from the freshly
-      // installed copy in the app's node_modules, so it tracks the re-resolved
-      // git dep rather than a hardcoded string.
+      // actually running.
       if (app.buildInfo) {
-        const libDir = app.esperPackage ? path.join(dir, 'node_modules', app.esperPackage) : null;
-        writeBuildInfo(buildBuildInfo({
-          monorepoSha: dirByName.monorepo ? localSha(dirByName.monorepo) : null,
-          librarySha: app.esperPackage ? libHeadFor(app.esperPackage) : null,
-          libraryVersion: libDir ? readPkgVersion(libDir) : null
-        }));
+        stampBuildInfoForApp(app);
         log(`build-info stamped for '${app.name}'`);
       }
     } catch (err) {
@@ -518,6 +530,23 @@ function main () {
 
   const intervalMs = Math.max(10, config.pollIntervalSeconds || 45) * 1000;
   log(`deploy agent starting (branch=${BRANCH}, poll=${intervalMs / 1000}s, root=${ROOT})`);
+
+  // Bootstrap the build-info stamp once at startup if it is missing. The stamp
+  // is otherwise written only on deploy events, so a fresh checkout (or an
+  // agent upgrade that adds this feature) would otherwise leave `/` reporting
+  // `available: false` until the next actual deploy. Idempotent: if the file
+  // already exists we leave it alone — no unnecessary writes on quiet restarts.
+  try {
+    if (!fs.existsSync(BUILD_INFO_FILE)) {
+      const app = (config.apps || []).find((a) => a.buildInfo);
+      if (app) {
+        stampBuildInfoForApp(app);
+        log(`build-info bootstrapped for '${app.name}' (was missing at startup)`);
+      }
+    }
+  } catch (err) {
+    log(`could not bootstrap build-info at startup: ${err.message}`, 'WARN');
+  }
 
   let busy = false;
   const tick = () => {

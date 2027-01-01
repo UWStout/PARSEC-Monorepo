@@ -317,6 +317,20 @@ test('real deploy.config.json flags esper-status-server (and only it) for build-
   assert.ok(!canon.buildInfo, 'canon-control-server has no / build-info endpoint')
 })
 
+// Startup bootstrap (option c): main() stamps build-info once at startup when
+// the file is missing, so a fresh checkout / agent upgrade does not leave `/`
+// reporting available:false until the next deploy event. The selection is
+// "the single buildInfo-enabled app"; this test pins that there is exactly one,
+// which is what makes the bootstrap deterministic and side-effect-free to
+// reason about. (The stamp write itself is covered by the buildBuildInfo tests
+// above; the idempotency guard — skip when the file exists — lives in main().)
+test('bootstrap: exactly one buildInfo-enabled app exists to stamp at startup', () => {
+  const config = JSON.parse(fs.readFileSync(path.join(__dirname, 'deploy.config.json'), 'utf8'))
+  const buildInfoApps = (config.apps || []).filter((a) => a.buildInfo)
+  assert.equal(buildInfoApps.length, 1, 'exactly one app should be flagged for build-info')
+  assert.equal(buildInfoApps[0].name, 'esper-status-server')
+})
+
 test('real deploy.config.json apps behave correctly for a library update', () => {
   const config = JSON.parse(fs.readFileSync(path.join(__dirname, 'deploy.config.json'), 'utf8'))
   assert.equal(config.apps.length, 2)
