@@ -1,17 +1,22 @@
-// Unit tests for the deploy agent's per-app decision logic (planDeploy and
-// its helpers). These are pure functions — no git, npm, pm2, or network is
-// touched. Importing deploy-agent.mjs must NOT start the poll loop (main() is
-// guarded), which this test also implicitly verifies by completing.
+// Unit tests for the deploy agent's pure decision logic: the per-app deploy
+// planner (planDeploy and its helpers) and the entry guard (shouldStartAgent).
+// No git, npm, pm2, or network is touched. Importing deploy-agent.mjs must NOT
+// start the poll loop (main() is guarded), which this test also implicitly
+// verifies by completing.
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { appCodeChanged, appPackageFilesChanged, planDeploy } from './deploy-agent.mjs'
+import { appCodeChanged, appPackageFilesChanged, planDeploy, shouldStartAgent } from './deploy-agent.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
+
+// The deploy-agent module's own URL/path, for exercising the entry guard.
+const AGENT_URL = pathToFileURL(path.join(__dirname, 'deploy-agent.mjs')).href
+const AGENT_PATH = fileURLToPath(AGENT_URL)
 
 // Mirror of the two apps in deploy.config.json.
 const canonApp = {
@@ -177,6 +182,54 @@ test('appPackageFilesChanged detects package files with and without prefix', () 
   assert.equal(appPackageFilesChanged({ sourcePath: 'esper-status-server' }, ['esper-status-server/src/x.js']), false)
   assert.equal(appPackageFilesChanged({}, ['package.json']), true)
   assert.equal(appPackageFilesChanged({}, ['server/x.js']), false)
+})
+
+// ------------------------------------------------- entry guard (shouldStartAgent)
+//
+// Background: under pm2 fork mode on Windows the app process is spawned as
+// `node <pm2>/lib/ProcessContainerFork.js`, so process.argv[1] is pm2's wrapper
+// and the import.meta.url-vs-argv[1] comparison can never hold. Without the
+// pm_id check, main() silently never ran under pm2 (process "online", zero
+// output) — the field failure this guard set fixes. Observed values captured
+// on the dev workstation 2027-01-01 (see .workspace probe, since cleaned up).
+
+test('entry guard: direct execution (argv[1] is this module) starts the agent', () => {
+  assert.equal(shouldStartAgent({ argv1: AGENT_PATH, moduleUrl: AGENT_URL, env: {} }), true)
+})
+
+test('entry guard: pm2 management starts the agent even though argv[1] is pm2\'s wrapper', () => {
+  // Exact values observed under pm2 fork mode on Windows:
+  const wrapperPath = 'C:\\PARSECTools\\.workspace\\pm2-test\\node_modules\\pm2\\lib\\ProcessContainerFork.js'
+  assert.equal(shouldStartAgent({ argv1: wrapperPath, moduleUrl: AGENT_URL, env: { pm_id: '0' } }), true)
+})
+
+test('entry guard: library import stays dormant (no pm2, argv[1] is the test runner)', () => {
+  const testRunnerPath = path.join(__dirname, 'deploy-agent.test.mjs')
+  assert.equal(shouldStartAgent({ argv1: testRunnerPath, moduleUrl: AGENT_URL, env: {} }), false)
+})
+
+test('entry guard: neither argv[1] nor pm2 -> dormant', () => {
+  assert.equal(shouldStartAgent({ argv1: undefined, moduleUrl: AGENT_URL, env: {} }), false)
+})
+
+test('entry guard: pm_id present but empty string still counts as pm2-managed', () => {
+  assert.equal(shouldStartAgent({ argv1: undefined, moduleUrl: AGENT_URL, env: { pm_id: '' } }), true)
+})
+
+test('entry guard: case-differing argv[1] path does not count as direct execution', () => {
+  // Windows FS is case-insensitive, but the guard compares URLs exactly; the
+  // pm_id check is what makes pm2 robust to such mismatches. Pin the behavior.
+  const weirdCase = AGENT_PATH.replace(/deploy-agent/i, 'DEPLOY-AGENT')
+  assert.equal(shouldStartAgent({ argv1: weirdCase, moduleUrl: AGENT_URL, env: {} }), false)
+  assert.equal(shouldStartAgent({ argv1: weirdCase, moduleUrl: AGENT_URL, env: { pm_id: '0' } }), true)
+})
+
+test('entry guard: defaults read the real process context (imported by test runner -> dormant)', () => {
+  // Calling with no arguments must use process.argv[1]/import.meta.url/env.
+  // This test file imports deploy-agent.mjs, so the agent module's own URL is
+  // not the entry; pm_id is unset here; therefore the default call is dormant.
+  // (If this ever returns true under `node --test`, the guard has regressed.)
+  assert.equal(shouldStartAgent(), false)
 })
 
 test('real deploy.config.json apps behave correctly for a library update', () => {

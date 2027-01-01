@@ -472,9 +472,41 @@ function main () {
   }
 }
 
+// ------------------------------------------------------------- entry guard
+
+/**
+ * Pure decision: should this module start the agent as the entry point?
+ * Exported for unit testing.
+ *
+ * True when either:
+ *  - direct execution: argv[1] resolves to this module (`node deploy-agent.mjs`);
+ *  - pm2 management: the `pm_id` env var is set (pm2 injects it into every
+ *    app process it manages).
+ *
+ * Why pm2 needs the explicit check: under pm2 fork mode on Windows the child
+ * is spawned as `node <pm2>/lib/ProcessContainerFork.js` — pm2's own wrapper —
+ * so process.argv[1] is the wrapper, not this script (verified empirically on
+ * the dev workstation, 2027-01-01). The URL comparison alone can therefore
+ * never hold under pm2, and main() would silently never run: the process stays
+ * "online" under pm2 while logging nothing and deploying nothing. This exact
+ * failure was observed in the field on the satellites (deploy-agent daemon)
+ * and earlier on esper-status-server (fixed there with the same pm_id check,
+ * monorepo commit 2e49bdd). When imported as a library (unit tests), neither
+ * condition holds and main() stays dormant.
+ */
+export function shouldStartAgent ({
+  argv1 = process.argv[1],
+  moduleUrl = import.meta.url,
+  env = process.env
+} = {}) {
+  const directExecution = Boolean(argv1) && moduleUrl === pathToFileURL(argv1).href;
+  const underPm2 = env.pm_id !== undefined;
+  return directExecution || underPm2;
+}
+
 // Exported for unit testing the deploy decision logic without side effects.
 export { appCodeChanged, appPackageFilesChanged, planDeploy };
 
-// Only start the agent when run directly (not when imported by a test).
-const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (invokedDirectly) main();
+// Only start the agent when run directly or managed by pm2 (not when
+// imported by a test). See shouldStartAgent for why pm2 needs the env check.
+if (shouldStartAgent()) main();
