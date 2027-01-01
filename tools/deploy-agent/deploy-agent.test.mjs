@@ -10,7 +10,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { appCodeChanged, appPackageFilesChanged, planDeploy, shouldStartAgent } from './deploy-agent.mjs'
+import { appCodeChanged, appPackageFilesChanged, buildSpawn, planDeploy, shouldStartAgent } from './deploy-agent.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -230,6 +230,47 @@ test('entry guard: defaults read the real process context (imported by test runn
   // not the entry; pm_id is unset here; therefore the default call is dormant.
   // (If this ever returns true under `node --test`, the guard has regressed.)
   assert.equal(shouldStartAgent(), false)
+})
+
+// ------------------------------------------------- spawn-arg construction (buildSpawn)
+//
+// DEP0190 background: on Windows npm/pm2 are .cmd shims that Node refuses to
+// spawn without a shell, but passing an args ARRAY with shell:true is
+// deprecated (args are concatenated without escaping). run() therefore
+// pre-joins a single command string on Windows. These tests pin that
+// construction: single string + empty args on Windows; tool + args array +
+// no shell elsewhere.
+
+test('buildSpawn: non-Windows -> tool + args array, shell false', () => {
+  const r = buildSpawn('git', ['pull', '--ff-only', 'origin', 'update-2027'], false)
+  assert.equal(r.command, 'git')
+  assert.deepEqual(r.args, ['pull', '--ff-only', 'origin', 'update-2027'])
+  assert.equal(r.shell, false)
+})
+
+test('buildSpawn: Windows -> pre-joined single command string, empty args (avoids DEP0190)', () => {
+  const r = buildSpawn('pm2', ['restart', 'PARSEC-Server'], true)
+  assert.equal(r.command, 'pm2 restart PARSEC-Server')
+  assert.deepEqual(r.args, [])
+  assert.equal(r.shell, true)
+})
+
+test('buildSpawn: Windows join is byte-identical to Node\'s internal shell concatenation', () => {
+  // Node's shell:true path computes [file].concat(args).join(' ') — the
+  // pre-joined string must match exactly so the spawned command line is
+  // unchanged (behavior-preserving fix for DEP0190).
+  const args = ['ls-remote', 'origin', 'refs/heads/update-2027']
+  const r = buildSpawn('git', args, true)
+  assert.equal(r.command, ['git', ...args].join(' '))
+})
+
+test('buildSpawn: empty args -> bare tool on both paths', () => {
+  const win = buildSpawn('npm', [], true)
+  assert.equal(win.command, 'npm')
+  assert.deepEqual(win.args, [])
+  const posix = buildSpawn('npm', [], false)
+  assert.equal(posix.command, 'npm')
+  assert.deepEqual(posix.args, [])
 })
 
 test('real deploy.config.json apps behave correctly for a library update', () => {

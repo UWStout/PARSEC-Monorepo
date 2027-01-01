@@ -83,11 +83,33 @@ function log (msg, level = 'INFO') {
   } catch { /* logging must never kill the agent */ }
 }
 
-/** Run an external tool. shell:true so npm.cmd/pm2.cmd resolve on Windows. */
+/**
+ * Build the spawn arguments for run(). Exported for unit testing.
+ *
+ * On Windows npm/pm2 are .cmd shims and Node refuses to spawn them without a
+ * shell (CVE-2024-27980 hardening), so `shell: true` is required there. But
+ * passing an args ARRAY alongside shell:true is deprecated (DEP0190: the args
+ * are concatenated without escaping), so on Windows we pre-join everything into
+ * a single command string and pass an empty args array — byte-identical to what
+ * Node's own shell path computes (`[file].concat(args).join(' ')`), minus the
+ * warning.
+ *
+ * Safety note: every argument the agent passes (git/npm/pm2 subcommands, flags,
+ * branch names, SHAs, pm2 app names) is a trusted single token — no spaces,
+ * quotes, or shell metacharacters — so joining is exact. If an argument that
+ * could contain spaces is ever introduced, quote it here first.
+ */
+export function buildSpawn (tool, args, useShell) {
+  if (!useShell) return { command: tool, args, shell: false };
+  return { command: [tool, ...args].join(' '), args: [], shell: true };
+}
+
+/** Run an external tool. shell:true on Windows so npm.cmd/pm2.cmd resolve (see buildSpawn). */
 function run (tool, args, { cwd = ROOT, timeout = T.git } = {}) {
-  const res = spawnSync(tool, args, {
+  const { command, args: spawnArgs, shell } = buildSpawn(tool, args, process.platform === 'win32');
+  const res = spawnSync(command, spawnArgs, {
     cwd,
-    shell: process.platform === 'win32',
+    shell,
     timeout,
     windowsHide: true,
     encoding: 'utf8',
