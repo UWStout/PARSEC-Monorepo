@@ -20,6 +20,10 @@ state of all four satellites, and the deploy-agent daemon problem (now RESOLVED 
   the entry guard (under pm2 fork mode `argv[1]` is pm2's ProcessContainerFork wrapper, so `main()`
   never ran). Fixed in `bbe79da`, rolled out to all 4 satellites, confirmed cycling. See the
   "Resolution — deploy-agent daemon" section below.
+- **2027-01-02 session:** adopted a lightweight versioning policy (`docs/VERSIONING-POLICY.md`),
+  released `esper-photo-control@0.2.0` + `esper-status-server@0.2.0`, and added a remotely-checkable
+  **build-info** block to the status server's `/` endpoint (stamp-at-deploy). Verified on all 4
+  satellites. See the "Session 2027-01-02" section below.
 
 ---
 
@@ -89,10 +93,12 @@ Two commits, both validated on real hardware before rollout:
 
 | Repo | Branch | HEAD (= origin) | Notes |
 |---|---|---|---|
-| `esper-photo-control` (sub-module) | `update-2027` | `b813354` | both fixes; local == origin |
-| monorepo `PARSEC-Monorepo` | `update-2027` | `f2b5929`+ (see `git log`) | deploy-agent entry-guard fix `bbe79da`, AGENTS.md, DEP0190 cleanup `f2b5929`, this doc update; local == origin |
+| `esper-photo-control` (sub-module) | `update-2027` | `756b545` | **v0.2.0**; both `/info` fixes + serial keep-alive; local == origin |
+| monorepo `PARSEC-Monorepo` | `update-2027` | `a7ee7f8`+ (see `git log`) | versioning policy, build-info endpoint (`3b8ea0d`), startup bootstrap (`9fa1232`), librarySha fix (`a7ee7f8`); local == origin |
 
 All four satellites: `/status`, `/boxes`, `/boxes/:port/info` working; every box parsed.
+All four satellites: `/` reports `build.available: true` with distinct monorepo/library SHAs and
+`esper-photo-control@0.2.0` (verified 2027-01-02).
 
 ---
 
@@ -115,12 +121,65 @@ All four satellites: `/status`, `/boxes`, `/boxes/:port/info` working; every box
    needs a force-push that would cascade into the satellites (SHAs change under them). Flagged for
    Seth to decide (amend later, or accept). *The handoff commit itself uses the correct prefix.*
 
-4. **Version bump** — ~~everything stays `0.1.0` until Seth says otherwise~~ **SUPERSEDED 2027-01-01:**
-   the freeze is lifted. See `docs/VERSIONING-POLICY.md` for the lightweight semver rule. Seth still
-   gives final sign-off on every bump. Next proposed: `esper-photo-control` `0.1.0 → 0.2.0`.
+4. **✅ DONE (2027-01-02) — version bumps.** The `0.1.0` freeze is lifted; see
+   `docs/VERSIONING-POLICY.md` for the lightweight semver rule. Released `esper-photo-control@0.2.0`
+   (`756b545`) and `esper-status-server@0.2.0`, both with CHANGELOGs, both deployed + verified on all
+   4 satellites. Seth still gives final sign-off on every bump.
 
 5. Plan Stage 3/4 leftovers: decide whether `esper-status-server` becomes a sub-module or stays a
    tracked directory; consider merging `update-2027` toward main when satisfied.
+
+---
+
+## Session 2027-01-02 — versioning policy, 0.2.0 releases, build-info endpoint
+
+Continues the rollout. Three threads, all completed and verified on real hardware.
+
+### 1. Versioning policy adopted (`docs/VERSIONING-POLICY.md`)
+
+Lifts the old "versions stay `0.1.0` until Seth says otherwise" freeze. Lightweight semver rule:
+MAJOR = breaking public-API change; MINOR = backward-compatible new functionality; PATCH =
+backward-compatible bug fix. Tie bumps to changes (not calendar); read `version` from `package.json`
+at runtime (never hardcode); keep a `CHANGELOG.md` per library as the source of truth. Deliberately
+NO full release engineering (changesets/semantic-release). **Seth gives final sign-off on every bump**
+— the agent proposes + reasons, Seth confirms before any `package.json` edit or CHANGELOG entry.
+
+### 2. `0.2.0` releases (both with CHANGELOGs)
+
+- **`esper-photo-control@0.2.0`** (submodule `756b545`): bundles the two `/info` parsing bug fixes
+  (`1561ab9`, `b813354`) — PATCH-class — as the first conscious release under the policy.
+- **`esper-status-server@0.2.0`** (monorepo-tracked): bundles the pm2 entry-guard fix (`2e49bdd`)
+  and the new build-info `/` endpoint (`3b8ea0d`) — MINOR-class.
+
+### 3. Build-info on the `/` endpoint (Option B, stamp-at-deploy)
+
+Makes "what is deployed right now?" remotely checkable. The deploy agent stamps
+`.deploy-agent/build-info.json` with the authoritative monorepo + library git SHAs, the library
+version, and a deploy timestamp; `esper-status-server`'s `/` reads it at startup. **No runtime `git`
+dependency or per-request subprocess** — deliberate, because these satellites' pm2 environments have
+already bitten us once with PATH assumptions. Graceful fallback: missing stamp → `/` still reports the
+server version with `build.available: false`.
+
+- **Deploy agent** (`tools/deploy-agent/deploy-agent.mjs`): exported pure `buildBuildInfo()` shape
+  builder; `stampBuildInfoForApp()` shared by the deploy-event path and a new **startup bootstrap**
+  (stamps once at startup if the file is missing — idempotent, so quiet restarts do no unnecessary
+  writes). Gated per-app via a `buildInfo` flag in `deploy.config.json` (only esper-status-server).
+- **Two bugs caught empirically during rollout** (both fixed before we called it done):
+  1. *Bootstrap gap:* the stamp was written only on deploy events, so a fresh checkout left `/`
+     reporting `available:false` until the next deploy. Fixed by the startup bootstrap (Seth's option c).
+  2. *Wrong library SHA:* `stampBuildInfoForApp()` read `librarySha` via `localSha(node_modules/.../
+     esper-photo-control)`, but the npm-installed copy has no `.git`, so `git rev-parse HEAD` walked up
+     the tree and returned the **monorepo** SHA. Fixed to read from the submodule checkout (a real git
+     repo). Caught on north: stamped `library.sha` was `9fa1232` (monorepo) instead of `756b545`.
+
+**Rollout + verification (all 4 satellites).** Push → wait for `deploy cycle complete` →
+`rm .deploy-agent/build-info.json` + `pm2 restart deploy-agent` (so the fixed agent re-bootstraps a
+correct stamp). Verified from the workstation: all 4 `/` endpoints report `build.available: true`,
+`monorepo.sha` = current HEAD, `library.sha` = `756b545` (distinct from monorepo), `library.version`
+= `0.2.0`, fresh `deployedAt` timestamps.
+
+**Operational note:** the deploy agent does not restart itself; after any change to
+`tools/deploy-agent/`, run `pm2 restart deploy-agent` on each satellite for it to take effect.
 
 ---
 
@@ -191,6 +250,10 @@ cd esper-photo-control && git log --oneline -3    # expect HEAD b813354
 # Satellite health (from workstation, through NAS proxy; -k for the internal self-signed cert)
 curl -sk https://north-status.parsec.lan/status            # also east/south/west → 6 boxes each
 curl -sk https://north-status.parsec.lan/boxes/COM10/info  # expect HTTP 200 + parsed JSON
+
+# Build-info: what is deployed right now? (expect build.available:true, distinct SHAs)
+curl -sk https://north-status.parsec.lan/                  # also east/south/west
+#   -> version (server), build.monorepo.sha, build.library.{name,version,sha}, build.deployedAt
 
 # Deploy-agent daemon (ON a satellite) — now running; verify it cycles:
 pm2 list

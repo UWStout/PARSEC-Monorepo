@@ -1,6 +1,6 @@
 {
   "name": "esper-status-server",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Standalone REST server that reports the status of ESPER camera trigger boxes and, when explicitly enabled at launch, can send half-release (focus) and full-release (capture) commands to them.",
   "main": "src/statusServer.js",
   "type": "module",
