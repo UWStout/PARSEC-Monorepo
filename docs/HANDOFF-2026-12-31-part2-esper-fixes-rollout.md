@@ -94,11 +94,14 @@ Two commits, both validated on real hardware before rollout:
 | Repo | Branch | HEAD (= origin) | Notes |
 |---|---|---|---|
 | `esper-photo-control` (sub-module) | `update-2027` | `756b545` | **v0.2.0**; both `/info` fixes + serial keep-alive; local == origin |
-| monorepo `PARSEC-Monorepo` | `update-2027` | `a7ee7f8`+ (see `git log`) | versioning policy, build-info endpoint (`3b8ea0d`), startup bootstrap (`9fa1232`), librarySha fix (`a7ee7f8`); local == origin |
+| monorepo `PARSEC-Monorepo` | `update-2027` | `22a6b78` | versioning policy, build-info endpoint (`3b8ea0d`), startup bootstrap (`9fa1232`), librarySha fix (`a7ee7f8`), esper-status-server 0.2.0 + handoff (`22a6b78`); local == origin |
 
 All four satellites: `/status`, `/boxes`, `/boxes/:port/info` working; every box parsed.
 All four satellites: `/` reports `build.available: true` with distinct monorepo/library SHAs and
-`esper-photo-control@0.2.0` (verified 2027-01-02).
+`esper-photo-control@0.2.0`. **Final verification (2027-01-02, after pushing `22a6b78`):** all 4
+servers report `version: 0.2.0` (runtime read from package.json — the old hardcoded constant could
+never change this), `monorepo.sha: 22a6b78`, `library: 0.2.0 @ 756b545`. Clean auto-deploy, no
+deploy-agent restart needed (only server files changed).
 
 ---
 
